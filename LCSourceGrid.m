@@ -1946,6 +1946,8 @@ static UIButton *LCSGMakeGlassCircleButton(NSString *symbolName, CGFloat size) {
 static __weak UIViewController *gLCSGGridController = nil;
 static NSString *gLCSGLastSortSignature = nil;
 static void (*gOrigLGFilter)(id, SEL) = NULL;
+static void (*gOrigLGLayoutSubviews)(id, SEL) = NULL;
+static void (*gOrigLGScrollDidScroll)(id, SEL, id) = NULL;
 
 static NSUserDefaults *LCSGAppGroupUserDefaults(void) {
     static NSUserDefaults *cached = nil;
@@ -2189,6 +2191,125 @@ static void LCSGApplySortToGridController(id gridVC) {
                                 (unsigned long)totalSorted];
 }
 
+static void LCSGUpdateGridFooterVisibility(id gridVC, UIScrollView *scrollView) {
+    UIView *footer = LCSGGetIvarObject(gridVC, "_footer", @"footer");
+    if (![footer isKindOfClass:[UIView class]]) return;
+
+    CGFloat contentH = scrollView.contentSize.height;
+    CGFloat visibleH = scrollView.bounds.size.height - scrollView.contentInset.top - scrollView.contentInset.bottom;
+    CGFloat offsetY = scrollView.contentOffset.y + scrollView.contentInset.top;
+
+    BOOL nearBottom = (contentH <= visibleH + 10.0) || (offsetY + visibleH >= contentH - 36.0);
+    CGFloat targetAlpha = nearBottom ? 1.0 : 0.0;
+    if (fabs(footer.alpha - targetAlpha) > 0.05) {
+        [UIView animateWithDuration:0.18 animations:^{
+            footer.alpha = targetAlpha;
+        }];
+    }
+    footer.userInteractionEnabled = nearBottom;
+}
+
+static void LCSGOptimizeGridLayout(UIViewController *gridVC) {
+    if (![gridVC isKindOfClass:[UIViewController class]] || !gridVC.isViewLoaded) return;
+
+    UIView *titleLbl = LCSGGetIvarObject(gridVC, "_titleLabel", @"titleLabel");
+    UIView *footer = LCSGGetIvarObject(gridVC, "_footer", @"footer");
+    UIView *spaceCtrl = LCSGGetIvarObject(gridVC, "_spaceControl", @"spaceControl");
+    UIView *search = LCSGGetIvarObject(gridVC, "_search", @"search");
+    UIScrollView *pager = LCSGGetIvarObject(gridVC, "_spacesPager", @"spacesPager");
+    NSArray *spaces = LCSGArray(LCSGGetIvarObject(gridVC, "_spaces", @"spaces"));
+
+    // 1. Hide redundant static "App" large title (native nav bar already displays "App")
+    CGFloat reclaimedTop = 0;
+    if ([titleLbl isKindOfClass:[UIView class]]) {
+        reclaimedTop = titleLbl.frame.origin.y;
+        titleLbl.hidden = YES;
+    }
+
+    // 2. Hide single-space house indicator when only 1 space exists
+    if ([spaceCtrl isKindOfClass:[UIView class]]) {
+        spaceCtrl.hidden = (spaces.count <= 1);
+    }
+
+    // 3. Expand _spacesPager full height (up under native nav bar, down behind liquid glass tab bar)
+    if ([pager isKindOfClass:[UIScrollView class]]) {
+        CGRect pf = pager.frame;
+        CGFloat topY = (reclaimedTop > 0) ? reclaimedTop : pf.origin.y;
+        if ([search isKindOfClass:[UIView class]] && !search.hidden && search.alpha > 0.1 && search.frame.size.height > 10.0) {
+            CGFloat searchBottom = CGRectGetMaxY(search.frame) + 4.0;
+            if (searchBottom > topY) topY = searchBottom;
+        }
+        CGFloat fullH = gridVC.view.bounds.size.height - topY;
+        if (fullH > 120.0) {
+            pf.origin.y = topY;
+            pf.size.height = fullH;
+            pager.frame = pf;
+            if (pager.contentSize.height != fullH) {
+                pager.contentSize = CGSizeMake(pager.contentSize.width, fullH);
+            }
+        }
+
+        CGFloat bottomInset = gridVC.view.safeAreaInsets.bottom + 92.0;
+        NSDictionary *spaceCVs = LCSGDict(LCSGGetIvarObject(gridVC, "_spaceCollections", @"spaceCollections"));
+        UIScrollView *activeScroll = nil;
+        for (id k in spaceCVs) {
+            id cvObj = spaceCVs[k];
+            if ([cvObj isKindOfClass:[UICollectionView class]]) {
+                UICollectionView *cv = (UICollectionView *)cvObj;
+                CGRect cf = cv.frame;
+                cf.origin.y = 0;
+                cf.size.height = pager.bounds.size.height;
+                cv.frame = cf;
+                UIEdgeInsets ins = cv.contentInset;
+                if (ins.bottom < bottomInset) {
+                    ins.bottom = bottomInset;
+                    cv.contentInset = ins;
+                    cv.scrollIndicatorInsets = UIEdgeInsetsMake(0, 0, gridVC.view.safeAreaInsets.bottom + 56.0, 0);
+                }
+                if (!activeScroll) activeScroll = cv;
+            }
+        }
+        UICollectionView *mainCV = LCSGGetIvarObject(gridVC, "_collection", @"collection");
+        if ([mainCV isKindOfClass:[UICollectionView class]] && mainCV.superview == gridVC.view) {
+            CGRect mf = mainCV.frame;
+            mf.origin.y = topY;
+            mf.size.height = fullH;
+            mainCV.frame = mf;
+            UIEdgeInsets ins = mainCV.contentInset;
+            if (ins.bottom < bottomInset) {
+                ins.bottom = bottomInset;
+                mainCV.contentInset = ins;
+            }
+            if (!activeScroll) activeScroll = mainCV;
+        }
+
+        // 4. Only reveal footer ("共 68 个 App") when scrolled to the bottom
+        if ([footer isKindOfClass:[UIView class]]) {
+            [gridVC.view bringSubviewToFront:footer];
+            if (activeScroll) {
+                LCSGUpdateGridFooterVisibility(gridVC, activeScroll);
+            }
+        }
+    }
+}
+
+static void LCSGHookedLGViewDidLayoutSubviews(id self, SEL _cmd) {
+    gLCSGGridController = self;
+    if (gOrigLGLayoutSubviews) {
+        gOrigLGLayoutSubviews(self, _cmd);
+    }
+    LCSGOptimizeGridLayout((UIViewController *)self);
+}
+
+static void LCSGHookedLGScrollDidScroll(id self, SEL _cmd, id scrollView) {
+    if (gOrigLGScrollDidScroll) {
+        gOrigLGScrollDidScroll(self, _cmd, scrollView);
+    }
+    if ([scrollView isKindOfClass:[UICollectionView class]]) {
+        LCSGUpdateGridFooterVisibility(self, (UIScrollView *)scrollView);
+    }
+}
+
 static void LCSGHookedLGFilter(id self, SEL _cmd) {
     gLCSGGridController = self;
     if (gOrigLGFilter) {
@@ -2208,8 +2329,21 @@ static void LCSGTryInstallGridSortHook(void) {
 
     gOrigLGFilter = (void (*)(id, SEL))method_getImplementation(m);
     method_setImplementation(m, (IMP)LCSGHookedLGFilter);
+
+    Method mLayout = class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews));
+    if (mLayout) {
+        gOrigLGLayoutSubviews = (void (*)(id, SEL))method_getImplementation(mLayout);
+        method_setImplementation(mLayout, (IMP)LCSGHookedLGViewDidLayoutSubviews);
+    }
+
+    Method mScroll = class_getInstanceMethod(cls, @selector(scrollViewDidScroll:));
+    if (mScroll) {
+        gOrigLGScrollDidScroll = (void (*)(id, SEL, id))method_getImplementation(mScroll);
+        method_setImplementation(mScroll, (IMP)LCSGHookedLGScrollDidScroll);
+    }
+
     gLCSGGridHookInstalled = YES;
-    LCSGLog(@"Installed LGGridController sort sync hook!");
+    LCSGLog(@"Installed LGGridController sort sync + edge-to-edge layout hooks!");
 }
 
 static void LCSGCheckSortChangeAndRefreshGrid(void) {
