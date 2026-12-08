@@ -1886,85 +1886,113 @@ static NSDate *LCSGEntryLastOpenedDate(id entry) {
     return LCSGEntryInstallDate(entry);
 }
 
-static void LCSGApplySortToGridController(id gridVC) {
-    if (!gridVC) return;
-
-    NSString *raw = LCSGCurrentAppSortTypeRaw();
-    gLCSGLastDetectedSortRaw = raw.length > 0 ? raw : @"(default/empty)";
-    NSString *lower = raw.lowercaseString;
-
-    // Respect LCGridLayout's own drag-and-drop order when user selects "custom"
+static NSComparator LCSGBuildSortComparator(NSString *lower) {
     if ([lower containsString:@"custom"] || [lower isEqualToString:@"5"]) {
         NSArray *customOrder = LCSGArray(LCSGReadHostDefaultForKey(@"LCCustomSortOrder"));
-        if (customOrder.count == 0) return;
-        NSArray *current = LCSGArray(LCSGGetIvarObject(gridVC, "_filtered", @"filtered"));
-        if (current.count <= 1) return;
+        if (customOrder.count == 0) return nil;
         NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
         for (NSUInteger i = 0; i < customOrder.count; i++) {
             NSString *k = LCSGString(customOrder[i]);
             if (k) rank[k] = @(i);
         }
-        NSArray *sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ^NSComparisonResult(id a, id b) {
             NSString *fa = LCSGString(LCSGSafeValueForKey(a, @"folder")) ?: @"";
             NSString *fb = LCSGString(LCSGSafeValueForKey(b, @"folder")) ?: @"";
             NSNumber *ra = rank[fa] ?: rank[LCSGString(LCSGSafeValueForKey(a, @"bundleId")) ?: @""] ?: @(NSIntegerMax);
             NSNumber *rb = rank[fb] ?: rank[LCSGString(LCSGSafeValueForKey(b, @"bundleId")) ?: @""] ?: @(NSIntegerMax);
             return [ra compare:rb];
-        }];
-        @try {
-            LCSGSetIvarObject(gridVC, "_filtered", @"filtered", sorted);
-            UICollectionView *cv = LCSGGetIvarObject(gridVC, "_collection", @"collection");
-            if ([cv isKindOfClass:[UICollectionView class]]) [cv reloadData];
-        } @catch (NSException *ex) {}
-        return;
+        };
     }
 
-    // If default/empty, leave LCGridLayout's default order alone unless explicitly sorted
     if (lower.length == 0 || [lower isEqualToString:@"default"] || [lower isEqualToString:@"0"] || [lower isEqualToString:@"none"]) {
-        return;
+        return nil;
     }
 
-    NSArray *current = LCSGArray(LCSGGetIvarObject(gridVC, "_filtered", @"filtered"));
-    if (current.count <= 1) return;
-
-    NSArray *sorted = nil;
     if ([lower containsString:@"reverse"] || [lower containsString:@"desc"] || [lower isEqualToString:@"2"]) {
         // 名称降序 (LiveContainer 3.8.8 uses "reverse_alphabetical")
-        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ^NSComparisonResult(id a, id b) {
             return [LCSGEntryDisplayName(b) localizedStandardCompare:LCSGEntryDisplayName(a)];
-        }];
+        };
     } else if ([lower containsString:@"alpha"] || [lower containsString:@"asc"] || [lower containsString:@"name"] || [lower isEqualToString:@"1"]) {
         // 名称升序
-        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ^NSComparisonResult(id a, id b) {
             return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
-        }];
+        };
     } else if ([lower containsString:@"open"] || [lower containsString:@"launch"] || [lower containsString:@"recent"] || [lower containsString:@"last"] || [lower isEqualToString:@"3"]) {
         // 上次打开 (最新在前)
-        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ^NSComparisonResult(id a, id b) {
             NSComparisonResult r = [LCSGEntryLastOpenedDate(b) compare:LCSGEntryLastOpenedDate(a)];
             if (r == NSOrderedSame) return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
             return r;
-        }];
+        };
     } else if ([lower containsString:@"install"] || [lower containsString:@"date"] || [lower containsString:@"time"] || [lower containsString:@"creat"] || [lower isEqualToString:@"4"]) {
         // 安装时间 (最新在前)
-        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ^NSComparisonResult(id a, id b) {
             NSComparisonResult r = [LCSGEntryInstallDate(b) compare:LCSGEntryInstallDate(a)];
             if (r == NSOrderedSame) return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
             return r;
-        }];
+        };
     }
+    return nil;
+}
 
-    if (sorted) {
+static void LCSGApplySortToGridController(id gridVC) {
+    if (!gridVC) return;
+
+    NSString *raw = LCSGCurrentAppSortTypeRaw();
+    NSString *lower = raw.lowercaseString;
+    NSComparator cmp = LCSGBuildSortComparator(lower);
+
+    NSUInteger spaceCount = 0;
+    NSUInteger totalSorted = 0;
+
+    if (cmp) {
         @try {
-            LCSGSetIvarObject(gridVC, "_filtered", @"filtered", sorted);
-            UICollectionView *cv = LCSGGetIvarObject(gridVC, "_collection", @"collection");
-            if ([cv isKindOfClass:[UICollectionView class]]) {
-                [cv reloadData];
+            // 1. Sort _filtered
+            NSArray *filtered = LCSGArray(LCSGGetIvarObject(gridVC, "_filtered", @"filtered"));
+            if (filtered.count > 1) {
+                LCSGSetIvarObject(gridVC, "_filtered", @"filtered", [filtered sortedArrayUsingComparator:cmp]);
+                totalSorted = filtered.count;
+            }
+
+            // 2. Sort EVERY space array inside _spaceEntries (this is what LCGridLayout v0.0.6 actually renders!)
+            NSDictionary *spaceEntries = LCSGDict(LCSGGetIvarObject(gridVC, "_spaceEntries", @"spaceEntries"));
+            if (spaceEntries.count > 0) {
+                NSMutableDictionary *newSpaceEntries = [NSMutableDictionary dictionaryWithCapacity:spaceEntries.count];
+                for (id spaceKey in spaceEntries) {
+                    NSArray *arr = LCSGArray(spaceEntries[spaceKey]);
+                    if (arr.count > 1) {
+                        newSpaceEntries[spaceKey] = [arr sortedArrayUsingComparator:cmp];
+                        totalSorted += arr.count;
+                    } else if (arr) {
+                        newSpaceEntries[spaceKey] = arr;
+                    }
+                    spaceCount++;
+                }
+                LCSGSetIvarObject(gridVC, "_spaceEntries", @"spaceEntries", [newSpaceEntries copy]);
+            }
+
+            // 3. Reload main _collection AND every UICollectionView inside _spaceCollections
+            UICollectionView *mainCV = LCSGGetIvarObject(gridVC, "_collection", @"collection");
+            if ([mainCV isKindOfClass:[UICollectionView class]]) {
+                [mainCV reloadData];
+            }
+            NSDictionary *spaceCVs = LCSGDict(LCSGGetIvarObject(gridVC, "_spaceCollections", @"spaceCollections"));
+            for (id k in spaceCVs) {
+                id cv = spaceCVs[k];
+                if ([cv isKindOfClass:[UICollectionView class]]) {
+                    [(UICollectionView *)cv reloadData];
+                }
             }
         } @catch (NSException *ex) {
             LCSGLog(@"Sort sync exception: %@", ex);
         }
     }
+
+    gLCSGLastDetectedSortRaw = [NSString stringWithFormat:@"%@ (spaces=%lu, items=%lu)",
+                                raw.length > 0 ? raw : @"default",
+                                (unsigned long)spaceCount,
+                                (unsigned long)totalSorted];
 }
 
 static void LCSGHookedLGFilter(id self, SEL _cmd) {
