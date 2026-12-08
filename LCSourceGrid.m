@@ -41,7 +41,8 @@ typedef NS_ENUM(NSInteger, LCSGLayoutMode) {
 typedef NS_ENUM(NSInteger, LCSGSortMode) {
     LCSGSortModeDefault = 0,
     LCSGSortModeDateDesc = 1,
-    LCSGSortModeNameAsc = 2
+    LCSGSortModeNameAsc = 2,
+    LCSGSortModeNameDesc = 3
 };
 
 #pragma mark - Safe JSON & Color Helpers
@@ -513,16 +514,28 @@ static void LCSGLog(NSString *fmt, ...) {
     NSString *norm = LCSGNormalizeURL(urlString);
     if (!norm) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // 1. Write directly to LiveContainer's native LCAltStoreSourceURLs so both native and enhanced views stay in sync
+    NSMutableArray *lcList = [NSMutableArray arrayWithArray:[ud arrayForKey:@"LCAltStoreSourceURLs"] ?: @[]];
+    if (![lcList containsObject:norm]) {
+        [lcList addObject:norm];
+        [ud setObject:lcList forKey:@"LCAltStoreSourceURLs"];
+    }
+    // 2. Also keep in LCSourceGrid.customSources as fallback
     NSMutableArray *list = [NSMutableArray arrayWithArray:[ud arrayForKey:kLCSGCustomSourcesKey] ?: @[]];
     if (![list containsObject:norm]) {
         [list addObject:norm];
         [ud setObject:list forKey:kLCSGCustomSourcesKey];
-        [ud synchronize];
     }
+    [ud synchronize];
 }
 
 - (void)removeCustomSourceURL:(NSString *)urlString {
+    if (!urlString) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableArray *lcList = [NSMutableArray arrayWithArray:[ud arrayForKey:@"LCAltStoreSourceURLs"] ?: @[]];
+    [lcList removeObject:urlString];
+    [ud setObject:lcList forKey:@"LCAltStoreSourceURLs"];
+
     NSMutableArray *list = [NSMutableArray arrayWithArray:[ud arrayForKey:kLCSGCustomSourcesKey] ?: @[]];
     [list removeObject:urlString];
     [ud setObject:list forKey:kLCSGCustomSourcesKey];
@@ -759,8 +772,12 @@ static void LCSGLog(NSString *fmt, ...) {
     self = [super initWithFrame:frame];
     if (self) {
         self.contentView.backgroundColor = [UIColor secondarySystemBackgroundColor];
-        self.contentView.layer.cornerRadius = 16;
+        self.contentView.layer.cornerRadius = 18;
         self.contentView.layer.masksToBounds = YES;
+        self.contentView.layer.borderWidth = 0.5;
+        self.contentView.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.18].CGColor;
+        self.contentView.layer.borderWidth = 0.5;
+        self.contentView.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.2].CGColor;
 
         _iconView = [[UIImageView alloc] init];
         _iconView.contentMode = UIViewContentModeScaleAspectFill;
@@ -1236,20 +1253,54 @@ static void LCSGLog(NSString *fmt, ...) {
 
 #pragma mark - Main Overlay Controller
 
+static UIButton *LCSGMakeGlassCircleButton(NSString *symbolName, CGFloat size) {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.tintColor = [UIColor labelColor];
+    btn.layer.cornerRadius = size / 2.0;
+    btn.layer.borderWidth = 0.5;
+    btn.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.28].CGColor;
+    btn.layer.shadowColor = [UIColor blackColor].CGColor;
+    btn.layer.shadowOpacity = 0.08;
+    btn.layer.shadowRadius = 6.0;
+    btn.layer.shadowOffset = CGSizeMake(0, 2);
+
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    blur.userInteractionEnabled = NO;
+    blur.layer.cornerRadius = size / 2.0;
+    blur.layer.masksToBounds = YES;
+    blur.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn insertSubview:blur atIndex:0];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [blur.topAnchor constraintEqualToAnchor:btn.topAnchor],
+        [blur.bottomAnchor constraintEqualToAnchor:btn.bottomAnchor],
+        [blur.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor],
+        [blur.trailingAnchor constraintEqualToAnchor:btn.trailingAnchor]
+    ]];
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+    [btn setImage:[UIImage systemImageNamed:symbolName withConfiguration:cfg] forState:UIControlStateNormal];
+    return btn;
+}
+
 @interface LCSGOverlayViewController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
 @property (nonatomic, assign) LCSGNavMode navMode;
 @property (nonatomic, assign) LCSGLayoutMode layoutMode;
 @property (nonatomic, assign) LCSGSortMode sortMode;
-@property (nonatomic, assign) NSInteger selectedPillIndex;     // Mode A: 0 = All, 1..N = Repo[i-1]
-@property (nonatomic, strong, nullable) LCSGSourceRepo *activeRepo; // Mode B Level 2
+@property (nonatomic, assign) NSInteger selectedPillIndex;
+@property (nonatomic, strong, nullable) LCSGSourceRepo *activeRepo;
 @property (nonatomic, copy) NSString *searchQuery;
+@property (nonatomic, copy, nullable) void (^onRequestNativeSwitch)(void);
 
 @property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UIButton *backButton;
 @property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UIButton *refreshButton;
-@property (nonatomic, strong) UIButton *modeButton;
-@property (nonatomic, strong) UIButton *settingsButton;
+@property (nonatomic, strong) UIButton *addSourceButton;
+@property (nonatomic, strong) NSLayoutConstraint *addBtnWidthConstraint;
+@property (nonatomic, strong) UIButton *layoutButton;
+@property (nonatomic, strong) NSLayoutConstraint *layoutBtnWidthConstraint;
+@property (nonatomic, strong) UIButton *menuButton;
 @property (nonatomic, strong) UISearchBar *searchBar;
 @property (nonatomic, strong) UICollectionView *pillCollectionView;
 @property (nonatomic, strong) NSLayoutConstraint *pillHeightConstraint;
@@ -1285,45 +1336,41 @@ static void LCSGLog(NSString *fmt, ...) {
 }
 
 - (void)setupUI {
-    // Top Header Bar
     _topBar = [[UIView alloc] init];
     _topBar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_topBar];
 
     _backButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_backButton setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
+    UIImageSymbolConfiguration *backCfg = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+    [_backButton setImage:[UIImage systemImageNamed:@"chevron.left" withConfiguration:backCfg] forState:UIControlStateNormal];
     [_backButton setTitle:@" 源" forState:UIControlStateNormal];
     _backButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    _backButton.tintColor = [UIColor labelColor];
     [_backButton addTarget:self action:@selector(tapBack) forControlEvents:UIControlEventTouchUpInside];
     _backButton.hidden = YES;
     _backButton.translatesAutoresizingMaskIntoConstraints = NO;
 
     _titleLabel = [[UILabel alloc] init];
-    _titleLabel.text = @"源 · 全部 IPA";
-    _titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+    _titleLabel.text = @"订阅源";
+    _titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightBold];
     _titleLabel.textColor = [UIColor labelColor];
     _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _refreshButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_refreshButton setImage:[UIImage systemImageNamed:@"arrow.clockwise"] forState:UIControlStateNormal];
-    [_refreshButton addTarget:self action:@selector(tapRefresh) forControlEvents:UIControlEventTouchUpInside];
-    _refreshButton.translatesAutoresizingMaskIntoConstraints = NO;
+    // Glass circular buttons matching iOS 26 Liquid Glass aesthetic
+    _addSourceButton = LCSGMakeGlassCircleButton(@"plus", 36.0);
+    [_addSourceButton addTarget:self action:@selector(presentAddSourceAlert) forControlEvents:UIControlEventTouchUpInside];
 
-    _modeButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_modeButton setImage:[UIImage systemImageNamed:@"square.grid.2x2"] forState:UIControlStateNormal];
-    [_modeButton addTarget:self action:@selector(tapCycleLayout) forControlEvents:UIControlEventTouchUpInside];
-    _modeButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _layoutButton = LCSGMakeGlassCircleButton(@"square.grid.2x2", 36.0);
+    _layoutButton.showsMenuAsPrimaryAction = YES;
 
-    _settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_settingsButton setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
-    [_settingsButton addTarget:self action:@selector(tapSettings) forControlEvents:UIControlEventTouchUpInside];
-    _settingsButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _menuButton = LCSGMakeGlassCircleButton(@"ellipsis", 36.0);
+    _menuButton.showsMenuAsPrimaryAction = YES;
 
     [_topBar addSubview:_backButton];
     [_topBar addSubview:_titleLabel];
-    [_topBar addSubview:_refreshButton];
-    [_topBar addSubview:_modeButton];
-    [_topBar addSubview:_settingsButton];
+    [_topBar addSubview:_addSourceButton];
+    [_topBar addSubview:_layoutButton];
+    [_topBar addSubview:_menuButton];
 
     // Search Bar
     _searchBar = [[UISearchBar alloc] init];
@@ -1353,7 +1400,7 @@ static void LCSGLog(NSString *fmt, ...) {
     mainLayout.scrollDirection = UICollectionViewScrollDirectionVertical;
     mainLayout.minimumInteritemSpacing = 10;
     mainLayout.minimumLineSpacing = 12;
-    mainLayout.sectionInset = UIEdgeInsetsMake(10, 14, 110, 14);
+    mainLayout.sectionInset = UIEdgeInsetsMake(10, 14, 100, 14);
 
     _mainCollectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:mainLayout];
     _mainCollectionView.backgroundColor = [UIColor clearColor];
@@ -1365,6 +1412,10 @@ static void LCSGLog(NSString *fmt, ...) {
     [_mainCollectionView registerClass:[LCSGAppGridCell class] forCellWithReuseIdentifier:@"AppGridCell"];
     [_mainCollectionView registerClass:[LCSGAppCardCell class] forCellWithReuseIdentifier:@"AppCardCell"];
     _mainCollectionView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
+    lp.minimumPressDuration = 0.5;
+    [_mainCollectionView addGestureRecognizer:lp];
 
     _refreshControl = [[UIRefreshControl alloc] init];
     [_refreshControl addTarget:self action:@selector(tapRefresh) forControlEvents:UIControlEventValueChanged];
@@ -1382,31 +1433,36 @@ static void LCSGLog(NSString *fmt, ...) {
     [self.view addSubview:_emptyLabel];
 
     _pillHeightConstraint = [_pillCollectionView.heightAnchor constraintEqualToConstant:40];
+    _addBtnWidthConstraint = [_addSourceButton.widthAnchor constraintEqualToConstant:36];
+    _layoutBtnWidthConstraint = [_layoutButton.widthAnchor constraintEqualToConstant:36];
 
     [NSLayoutConstraint activateConstraints:@[
-        [_topBar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:4],
-        [_topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
-        [_topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14],
-        [_topBar.heightAnchor constraintEqualToConstant:40],
+        [_topBar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:6],
+        [_topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
+        [_topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
+        [_topBar.heightAnchor constraintEqualToConstant:42],
 
         [_backButton.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor],
         [_backButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
 
-        [_titleLabel.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor constant:2],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor],
         [_titleLabel.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-        [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_refreshButton.leadingAnchor constant:-8],
+        [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_layoutButton.leadingAnchor constant:-10],
 
-        [_settingsButton.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor],
-        [_settingsButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-        [_settingsButton.widthAnchor constraintEqualToConstant:34],
+        [_menuButton.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor],
+        [_menuButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
+        [_menuButton.widthAnchor constraintEqualToConstant:36],
+        [_menuButton.heightAnchor constraintEqualToConstant:36],
 
-        [_modeButton.trailingAnchor constraintEqualToAnchor:_settingsButton.leadingAnchor constant:-6],
-        [_modeButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-        [_modeButton.widthAnchor constraintEqualToConstant:34],
+        [_layoutButton.trailingAnchor constraintEqualToAnchor:_menuButton.leadingAnchor constant:-8],
+        [_layoutButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
+        _layoutBtnWidthConstraint,
+        [_layoutButton.heightAnchor constraintEqualToConstant:36],
 
-        [_refreshButton.trailingAnchor constraintEqualToAnchor:_modeButton.leadingAnchor constant:-6],
-        [_refreshButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-        [_refreshButton.widthAnchor constraintEqualToConstant:34],
+        [_addSourceButton.trailingAnchor constraintEqualToAnchor:_layoutButton.leadingAnchor constant:-8],
+        [_addSourceButton.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
+        _addBtnWidthConstraint,
+        [_addSourceButton.heightAnchor constraintEqualToConstant:36],
 
         [_searchBar.topAnchor constraintEqualToAnchor:_topBar.bottomAnchor constant:2],
         [_searchBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:6],
@@ -1436,6 +1492,148 @@ static void LCSGLog(NSString *fmt, ...) {
     return (self.navMode == LCSGNavModeTwoLevel && self.activeRepo == nil && self.searchQuery.length == 0);
 }
 
+- (NSString *)currentSortModeTitle {
+    switch (self.sortMode) {
+        case LCSGSortModeDateDesc: return @"最近更新";
+        case LCSGSortModeNameAsc:  return @"名称升序";
+        case LCSGSortModeNameDesc: return @"名称降序";
+        default:                   return @"默认顺序";
+    }
+}
+
+- (void)rebuildMenus {
+    __weak typeof(self) weakSelf = self;
+
+    // 1. Layout Picker Native UIMenu
+    UIAction *grid3 = [UIAction actionWithTitle:@"3 列网格"
+                                          image:[UIImage systemImageNamed:@"square.grid.2x2"]
+                                     identifier:nil
+                                        handler:^(UIAction *a) {
+        weakSelf.layoutMode = LCSGLayoutModeGrid3;
+        [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.layoutMode forKey:kLCSGLayoutModeKey];
+        [weakSelf updateChromeState];
+        [weakSelf.mainCollectionView reloadData];
+    }];
+    grid3.state = (self.layoutMode == LCSGLayoutModeGrid3) ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    UIAction *grid4 = [UIAction actionWithTitle:@"4 列网格"
+                                          image:[UIImage systemImageNamed:@"square.grid.3x3"]
+                                     identifier:nil
+                                        handler:^(UIAction *a) {
+        weakSelf.layoutMode = LCSGLayoutModeGrid4;
+        [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.layoutMode forKey:kLCSGLayoutModeKey];
+        [weakSelf updateChromeState];
+        [weakSelf.mainCollectionView reloadData];
+    }];
+    grid4.state = (self.layoutMode == LCSGLayoutModeGrid4) ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    UIAction *cards = [UIAction actionWithTitle:@"精致卡片"
+                                          image:[UIImage systemImageNamed:@"rectangle.grid.1x2"]
+                                     identifier:nil
+                                        handler:^(UIAction *a) {
+        weakSelf.layoutMode = LCSGLayoutModeCards;
+        [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.layoutMode forKey:kLCSGLayoutModeKey];
+        [weakSelf updateChromeState];
+        [weakSelf.mainCollectionView reloadData];
+    }];
+    cards.state = (self.layoutMode == LCSGLayoutModeCards) ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    _layoutButton.menu = [UIMenu menuWithTitle:@"展示布局" children:@[grid3, grid4, cards]];
+
+    // 2. Main Ellipsis Native UIMenu (with inline secondary Sort submenu!)
+    UIAction *modeA = [UIAction actionWithTitle:@"顶部胶囊平铺"
+                                          image:[UIImage systemImageNamed:@"rectangle.topthird.inset.filled"]
+                                     identifier:nil
+                                        handler:^(UIAction *a) {
+        weakSelf.navMode = LCSGNavModeFlat;
+        weakSelf.activeRepo = nil;
+        [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.navMode forKey:kLCSGNavModeKey];
+        [weakSelf rebuildDisplayedApps];
+    }];
+    modeA.state = (self.navMode == LCSGNavModeFlat) ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    UIAction *modeB = [UIAction actionWithTitle:@"两级源卡片"
+                                          image:[UIImage systemImageNamed:@"rectangle.stack"]
+                                     identifier:nil
+                                        handler:^(UIAction *a) {
+        weakSelf.navMode = LCSGNavModeTwoLevel;
+        weakSelf.activeRepo = nil;
+        [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.navMode forKey:kLCSGNavModeKey];
+        [weakSelf rebuildDisplayedApps];
+    }];
+    modeB.state = (self.navMode == LCSGNavModeTwoLevel) ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    UIMenu *browseSection = [UIMenu menuWithTitle:@""
+                                            image:nil
+                                       identifier:nil
+                                          options:UIMenuOptionsDisplayInline
+                                         children:@[modeA, modeB]];
+
+    // Native Secondary Submenu for Sort
+    NSArray<NSString *> *sortTitles = @[@"默认顺序", @"最近更新优先", @"名称升序 (A-Z)", @"名称降序 (Z-A)"];
+    NSArray<NSString *> *sortIcons  = @[@"ellipsis", @"clock", @"arrow.down", @"arrow.up"];
+    NSMutableArray<UIAction *> *sortActions = [NSMutableArray array];
+    for (NSInteger i = 0; i < (NSInteger)sortTitles.count; i++) {
+        UIAction *sa = [UIAction actionWithTitle:sortTitles[(NSUInteger)i]
+                                           image:[UIImage systemImageNamed:sortIcons[(NSUInteger)i]]
+                                      identifier:nil
+                                         handler:^(UIAction *a) {
+            weakSelf.sortMode = (LCSGSortMode)i;
+            [[NSUserDefaults standardUserDefaults] setInteger:weakSelf.sortMode forKey:kLCSGSortModeKey];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [weakSelf rebuildDisplayedApps];
+        }];
+        sa.state = (self.sortMode == i) ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [sortActions addObject:sa];
+    }
+
+    UIMenu *sortSubmenu = [UIMenu menuWithTitle:@"排序方式"
+                                          image:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
+                                     identifier:nil
+                                        options:0
+                                       children:sortActions];
+    if (@available(iOS 16.0, *)) {
+        sortSubmenu.subtitle = [self currentSortModeTitle];
+    }
+
+    // Source Management & Native Switch Section
+    UIAction *addAction = [UIAction actionWithTitle:@"添加订阅源"
+                                              image:[UIImage systemImageNamed:@"plus.circle"]
+                                         identifier:nil
+                                            handler:^(UIAction *a) {
+        [weakSelf presentAddSourceAlert];
+    }];
+
+    UIAction *refreshAction = [UIAction actionWithTitle:@"刷新全部订阅源"
+                                                  image:[UIImage systemImageNamed:@"arrow.clockwise"]
+                                             identifier:nil
+                                                handler:^(UIAction *a) {
+        [weakSelf tapRefresh];
+    }];
+
+    UIAction *nativeSwitch = [UIAction actionWithTitle:@"切回 LC 原生源视图"
+                                                 image:[UIImage systemImageNamed:@"arrow.uturn.backward"]
+                                            identifier:nil
+                                               handler:^(UIAction *a) {
+        if (weakSelf.onRequestNativeSwitch) weakSelf.onRequestNativeSwitch();
+    }];
+
+    UIAction *diagAction = [UIAction actionWithTitle:@"诊断信息"
+                                               image:[UIImage systemImageNamed:@"info.circle"]
+                                          identifier:nil
+                                             handler:^(UIAction *a) {
+        [weakSelf presentDiagnosticsAlert];
+    }];
+
+    UIMenu *toolsSection = [UIMenu menuWithTitle:@""
+                                           image:nil
+                                      identifier:nil
+                                         options:UIMenuOptionsDisplayInline
+                                        children:@[addAction, refreshAction, nativeSwitch, diagAction]];
+
+    _menuButton.menu = [UIMenu menuWithTitle:@"" children:@[browseSection, sortSubmenu, toolsSection]];
+}
+
 - (void)updateChromeState {
     BOOL showPills = (self.navMode == LCSGNavModeFlat);
     _pillHeightConstraint.constant = showPills ? 40 : 0;
@@ -1445,18 +1643,31 @@ static void LCSGLog(NSString *fmt, ...) {
     _backButton.hidden = !showBack;
     _titleLabel.hidden = showBack;
 
+    BOOL showingRepos = [self isShowingSourceList];
+
+    // On Level 1 Source List: show [+] and [...], HIDE layout button completely!
+    // On IPA views (Level 2 or Mode A): show [Layout] and [...], hide [+] (still accessible in [...] menu)
+    _layoutButton.hidden = showingRepos;
+    _layoutBtnWidthConstraint.constant = showingRepos ? 0 : 36;
+
+    _addSourceButton.hidden = !showingRepos;
+    _addBtnWidthConstraint.constant = showingRepos ? 36 : 0;
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
     NSString *layoutIcon = @"square.grid.2x2";
     if (self.layoutMode == LCSGLayoutModeGrid4) layoutIcon = @"square.grid.3x3";
-    else if (self.layoutMode == LCSGLayoutModeCards) layoutIcon = @"list.bullet.rectangle";
-    [_modeButton setImage:[UIImage systemImageNamed:layoutIcon] forState:UIControlStateNormal];
+    else if (self.layoutMode == LCSGLayoutModeCards) layoutIcon = @"rectangle.grid.1x2";
+    [_layoutButton setImage:[UIImage systemImageNamed:layoutIcon withConfiguration:cfg] forState:UIControlStateNormal];
 
     if (showBack) {
         [_backButton setTitle:[NSString stringWithFormat:@" %@ (%lu)", self.activeRepo.name, (unsigned long)self.displayedApps.count] forState:UIControlStateNormal];
-    } else if ([self isShowingSourceList]) {
+    } else if (showingRepos) {
         _titleLabel.text = [NSString stringWithFormat:@"订阅源 (%lu)", (unsigned long)[LCSGSourceManager shared].repos.count];
     } else {
-        _titleLabel.text = [NSString stringWithFormat:@"源 · 共 %lu 个 IPA", (unsigned long)self.displayedApps.count];
+        _titleLabel.text = [NSString stringWithFormat:@"源 · %lu 个 IPA", (unsigned long)self.displayedApps.count];
     }
+
+    [self rebuildMenus];
 }
 
 - (void)rebuildDisplayedApps {
@@ -1475,13 +1686,11 @@ static void LCSGLog(NSString *fmt, ...) {
             [result addObjectsFromArray:r.apps ?: @[]];
         }
     } else if (self.searchQuery.length > 0) {
-        // Two-level mode with active search searches across ALL repos
         for (LCSGSourceRepo *r in repos) {
             [result addObjectsFromArray:r.apps ?: @[]];
         }
     }
 
-    // Search Filter
     if (self.searchQuery.length > 0) {
         NSString *q = self.searchQuery.lowercaseString;
         NSMutableArray<LCSGAppItem *> *filtered = [NSMutableArray array];
@@ -1496,10 +1705,13 @@ static void LCSGLog(NSString *fmt, ...) {
         result = filtered;
     }
 
-    // Sort
     if (self.sortMode == LCSGSortModeNameAsc) {
         [result sortUsingComparator:^NSComparisonResult(LCSGAppItem *a, LCSGAppItem *b) {
-            return [a.name localizedCaseInsensitiveCompare:b.name];
+            return [a.name localizedStandardCompare:b.name];
+        }];
+    } else if (self.sortMode == LCSGSortModeNameDesc) {
+        [result sortUsingComparator:^NSComparisonResult(LCSGAppItem *a, LCSGAppItem *b) {
+            return [b.name localizedStandardCompare:a.name];
         }];
     } else if (self.sortMode == LCSGSortModeDateDesc) {
         [result sortUsingComparator:^NSComparisonResult(LCSGAppItem *a, LCSGAppItem *b) {
@@ -1514,7 +1726,7 @@ static void LCSGLog(NSString *fmt, ...) {
 
     if (repos.count == 0) {
         _emptyLabel.hidden = NO;
-        _emptyLabel.text = @"未自动检测到订阅源\n\n点击右上角设置按钮可「手动导入源链接」\n或查看「诊断信息」";
+        _emptyLabel.text = @"暂无订阅源\n\n点击右上角「+」即可直接添加源链接";
     } else if (![self isShowingSourceList] && self.displayedApps.count == 0) {
         _emptyLabel.hidden = NO;
         _emptyLabel.text = self.searchQuery.length > 0 ? @"没有匹配的 IPA" : @"正在拉取订阅源或该源为空";
@@ -1545,81 +1757,68 @@ static void LCSGLog(NSString *fmt, ...) {
     [self reloadSourcesForce:YES];
 }
 
-- (void)tapCycleLayout {
-    self.layoutMode = (self.layoutMode + 1) % 3;
-    [[NSUserDefaults standardUserDefaults] setInteger:self.layoutMode forKey:kLCSGLayoutModeKey];
-    [self updateChromeState];
-    [_mainCollectionView reloadData];
+- (void)presentDiagnosticsAlert {
+    NSMutableArray *diagLines = [NSMutableArray arrayWithArray:[LCSGSourceManager shared].diagnosticNotes ?: @[]];
+    [diagLines insertObject:[NSString stringWithFormat:@"[App网格排序联动] Hook=%@ | 当前LCAppSortType=%@", gLCSGGridHookInstalled ? @"已启用" : @"未检测到LCGridLayout", gLCSGLastDetectedSortRaw] atIndex:0];
+    NSString *diag = [diagLines componentsJoinedByString:@"\n"];
+    UIAlertController *dAlert = [UIAlertController alertControllerWithTitle:@"诊断信息" message:diag preferredStyle:UIAlertControllerStyleAlert];
+    [dAlert addAction:[UIAlertAction actionWithTitle:@"复制" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        [UIPasteboard generalPasteboard].string = diag;
+    }]];
+    [dAlert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:dAlert animated:YES completion:nil];
 }
 
-- (void)tapSettings {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"源视图设置 (LCSourceGrid)"
-                                                                   message:@"支持一级平铺与两级进入自由切换，全量展示无截断"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    if (![self isShowingSourceList]) return;
+    CGPoint pt = [gr locationInView:_mainCollectionView];
+    NSIndexPath *ip = [_mainCollectionView indexPathForItemAtPoint:pt];
+    if (!ip || (NSUInteger)ip.item >= [LCSGSourceManager shared].repos.count) return;
 
-    NSString *navA = (self.navMode == LCSGNavModeFlat) ? @"✓ 方案 A：顶部胶囊平铺（全部源 + 单源）" : @"方案 A：顶部胶囊平铺（全部源 + 单源）";
-    NSString *navB = (self.navMode == LCSGNavModeTwoLevel) ? @"✓ 方案 B：两级进入（源卡片 -> 全部 IPA）" : @"方案 B：两级进入（源卡片 -> 全部 IPA）";
-
-    [sheet addAction:[UIAlertAction actionWithTitle:navA style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.navMode = LCSGNavModeFlat;
-        self.activeRepo = nil;
-        [[NSUserDefaults standardUserDefaults] setInteger:self.navMode forKey:kLCSGNavModeKey];
-        [self rebuildDisplayedApps];
+    LCSGSourceRepo *repo = [LCSGSourceManager shared].repos[(NSUInteger)ip.item];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:repo.name message:repo.url preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"复制源链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIPasteboard generalPasteboard].string = repo.url ?: @"";
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:navB style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.navMode = LCSGNavModeTwoLevel;
-        self.activeRepo = nil;
-        [[NSUserDefaults standardUserDefaults] setInteger:self.navMode forKey:kLCSGNavModeKey];
-        [self rebuildDisplayedApps];
+    [ac addAction:[UIAlertAction actionWithTitle:@"删除此订阅源" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[LCSGSourceManager shared] removeCustomSourceURL:repo.url];
+        [self reloadSourcesForce:NO];
     }]];
-
-    NSString *sortTitle = @"排序：默认顺序";
-    if (self.sortMode == LCSGSortModeDateDesc) sortTitle = @"排序：最近更新优先";
-    else if (self.sortMode == LCSGSortModeNameAsc) sortTitle = @"排序：按名称 A-Z";
-    [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"切换%@", sortTitle] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        self.sortMode = (self.sortMode + 1) % 3;
-        [[NSUserDefaults standardUserDefaults] setInteger:self.sortMode forKey:kLCSGSortModeKey];
-        [self rebuildDisplayedApps];
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:@"手动添加 / 导入源链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self presentAddSourceAlert];
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:@"查看源发现诊断信息" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSMutableArray *diagLines = [NSMutableArray arrayWithArray:[LCSGSourceManager shared].diagnosticNotes ?: @[]];
-        [diagLines insertObject:[NSString stringWithFormat:@"[App网格排序联动] Hook=%@ | 当前LCAppSortType=%@", gLCSGGridHookInstalled ? @"已启用" : @"未检测到LCGridLayout", gLCSGLastDetectedSortRaw] atIndex:0];
-        NSString *diag = [diagLines componentsJoinedByString:@"\n"];
-        if (diag.length == 0) diag = @"未发现匹配的 UserDefaults 键或本地 JSON 文件。";
-        UIAlertController *dAlert = [UIAlertController alertControllerWithTitle:@"诊断信息" message:diag preferredStyle:UIAlertControllerStyleAlert];
-        [dAlert addAction:[UIAlertAction actionWithTitle:@"复制" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            [UIPasteboard generalPasteboard].string = diag;
-        }]];
-        [dAlert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:dAlert animated:YES completion:nil];
-    }]];
-
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _settingsButton;
-    sheet.popoverPresentationController.sourceRect = _settingsButton.bounds;
-    [self presentViewController:sheet animated:YES completion:nil];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)presentAddSourceAlert {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加订阅源 URL"
-                                                                   message:@"输入 AltStore / SideStore 源 JSON 链接（支持粘贴）"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加订阅源"
+                                                                   message:@"输入或粘贴 AltStore / SideStore 源链接（同步写入 LiveContainer 原生订阅源）"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"https://example.com/apps.json";
         tf.keyboardType = UIKeyboardTypeURL;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         NSString *clip = [UIPasteboard generalPasteboard].string;
         if (LCSGNormalizeURL(clip)) tf.text = clip;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"添加并刷新" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *url = alert.textFields.firstObject.text;
-        if (LCSGNormalizeURL(url)) {
-            [[LCSGSourceManager shared] addCustomSourceURL:url];
+        NSString *rawText = alert.textFields.firstObject.text ?: @"";
+        NSArray<NSString *> *parts = [rawText componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSInteger addedCount = 0;
+        for (NSString *p in parts) {
+            NSString *norm = LCSGNormalizeURL(p);
+            if (norm) {
+                [[LCSGSourceManager shared] addCustomSourceURL:norm];
+                addedCount++;
+            }
+        }
+        if (addedCount > 0) {
             [self reloadSourcesForce:YES];
+        } else {
+            UIAlertController *err = [UIAlertController alertControllerWithTitle:@"链接格式无效"
+                                                                         message:@"请确认链接以 http:// 或 https:// 开头"
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [err addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:err animated:YES completion:nil];
         }
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -1745,7 +1944,6 @@ static void LCSGLog(NSString *fmt, ...) {
 }
 
 @end
-
 
 #pragma mark - LCGridLayout Sort Sync Patch (Syncs App Grid with LC Top-Right Sort Menu)
 
@@ -2114,7 +2312,6 @@ static void LCSGCheckSortChangeAndRefreshGrid(void) {
     if ([title isEqualToString:@"源"] || [title isEqualToString:@"sources"] || [title isEqualToString:@"repos"]) {
         return YES;
     }
-    // LiveContainer 3.8.x has 4 tabs: 0=源, 1=App, 2=模块, 3=设置
     if (tbc.viewControllers.count >= 4 && tbc.selectedIndex == 0) {
         return YES;
     }
@@ -2124,16 +2321,11 @@ static void LCSGCheckSortChangeAndRefreshGrid(void) {
 - (void)ensureFloatingButtonInWindow:(UIWindow *)window {
     if (!window) return;
     if (!self.floatingToggleButton) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.backgroundColor = [UIColor systemBlueColor];
-        btn.tintColor = [UIColor whiteColor];
-        btn.layer.cornerRadius = 24;
-        btn.layer.shadowColor = [UIColor blackColor].CGColor;
-        btn.layer.shadowOpacity = 0.25;
-        btn.layer.shadowOffset = CGSizeMake(0, 3);
-        btn.layer.shadowRadius = 6;
+        // Sleek Liquid Glass circular button (only shown on native view so enhanced view has zero clutter)
+        UIButton *btn = LCSGMakeGlassCircleButton(@"square.grid.2x2", 44.0);
+        btn.layer.shadowOpacity = 0.14;
+        btn.layer.shadowRadius = 8.0;
         [btn addTarget:self action:@selector(toggleOverlay) forControlEvents:UIControlEventTouchUpInside];
-        btn.translatesAutoresizingMaskIntoConstraints = NO;
         self.floatingToggleButton = btn;
     }
     if (self.floatingToggleButton.superview != window) {
@@ -2141,13 +2333,11 @@ static void LCSGCheckSortChangeAndRefreshGrid(void) {
         [window addSubview:self.floatingToggleButton];
         [NSLayoutConstraint activateConstraints:@[
             [self.floatingToggleButton.trailingAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.trailingAnchor constant:-18],
-            [self.floatingToggleButton.bottomAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.bottomAnchor constant:-68],
-            [self.floatingToggleButton.widthAnchor constraintEqualToConstant:48],
-            [self.floatingToggleButton.heightAnchor constraintEqualToConstant:48]
+            [self.floatingToggleButton.bottomAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.bottomAnchor constant:-70],
+            [self.floatingToggleButton.widthAnchor constraintEqualToConstant:44],
+            [self.floatingToggleButton.heightAnchor constraintEqualToConstant:44]
         ]];
     }
-    NSString *iconName = self.overlayActive ? @"list.bullet" : @"square.grid.2x2.fill";
-    [self.floatingToggleButton setImage:[UIImage systemImageNamed:iconName] forState:UIControlStateNormal];
     [window bringSubviewToFront:self.floatingToggleButton];
 }
 
@@ -2157,6 +2347,10 @@ static void LCSGCheckSortChangeAndRefreshGrid(void) {
 
     if (!self.overlayVC) {
         self.overlayVC = [[LCSGOverlayViewController alloc] init];
+        __weak typeof(self) weakSelf = self;
+        self.overlayVC.onRequestNativeSwitch = ^{
+            [weakSelf toggleOverlay];
+        };
     }
 
     if (self.overlayVC.parentViewController != targetVC) {
@@ -2207,7 +2401,8 @@ static void LCSGCheckSortChangeAndRefreshGrid(void) {
     BOOL hasModal = (tbc.presentedViewController != nil || self.overlayVC.presentedViewController != nil);
 
     [self ensureFloatingButtonInWindow:window];
-    self.floatingToggleButton.hidden = (!onSources || hasModal);
+    // Show sleek glass toggle ONLY on native Sources view; hide on enhanced view (switch back via top-right "..." menu)
+    self.floatingToggleButton.hidden = (!onSources || hasModal || self.overlayActive);
 
     if (onSources && self.overlayActive) {
         [self mountOverlayOnTabBarController:tbc];
