@@ -1753,23 +1753,60 @@ static __weak UIViewController *gLCSGGridController = nil;
 static NSString *gLCSGLastSortSignature = nil;
 static void (*gOrigLGFilter)(id, SEL) = NULL;
 
-static id LCSGReadHostDefaultForKey(NSString *key) {
-    id val = [[NSUserDefaults standardUserDefaults] objectForKey:key];
-    if (val) return val;
-    Class sharedUtils = NSClassFromString(@"LCSharedUtils");
-    if (sharedUtils) {
-        SEL udSel = NSSelectorFromString(@"appGroupUserDefault");
-        if ([sharedUtils respondsToSelector:udSel]) {
+static NSUserDefaults *LCSGAppGroupUserDefaults(void) {
+    static NSUserDefaults *cached = nil;
+    static BOOL initialized = NO;
+    if (!initialized) {
+        initialized = YES;
+        Class sharedUtils = NSClassFromString(@"LCSharedUtils");
+        if (sharedUtils) {
+            SEL idSel = NSSelectorFromString(@"appGroupID");
+            if ([sharedUtils respondsToSelector:idSel]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-            id groupUD = [sharedUtils performSelector:udSel];
+                id gid = [sharedUtils performSelector:idSel];
 #pragma clang diagnostic pop
-            if ([groupUD isKindOfClass:[NSUserDefaults class]]) {
-                val = [(NSUserDefaults *)groupUD objectForKey:key];
+                if ([gid isKindOfClass:[NSString class]] && [(NSString *)gid length] > 0) {
+                    cached = [[NSUserDefaults alloc] initWithSuiteName:(NSString *)gid];
+                }
+            }
+            if (!cached) {
+                SEL udSel = NSSelectorFromString(@"appGroupUserDefault");
+                if ([sharedUtils respondsToSelector:udSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                    id gud = [sharedUtils performSelector:udSel];
+#pragma clang diagnostic pop
+                    if ([gud isKindOfClass:[NSUserDefaults class]]) cached = (NSUserDefaults *)gud;
+                }
             }
         }
     }
-    return val;
+    return cached;
+}
+
+static id LCSGReadHostDefaultForKey(NSString *key) {
+    NSUserDefaults *groupUD = LCSGAppGroupUserDefaults();
+    id val = groupUD ? [groupUD objectForKey:key] : nil;
+    if (val) return val;
+    return [[NSUserDefaults standardUserDefaults] objectForKey:key];
+}
+
+static id LCSGGetIvarObject(id obj, const char *ivarName, NSString *fallbackKey) {
+    if (!obj) return nil;
+    Ivar ivar = class_getInstanceVariable([obj class], ivarName);
+    if (ivar) return object_getIvar(obj, ivar);
+    return LCSGSafeValueForKey(obj, fallbackKey);
+}
+
+static void LCSGSetIvarObject(id obj, const char *ivarName, NSString *fallbackKey, id value) {
+    if (!obj) return;
+    Ivar ivar = class_getInstanceVariable([obj class], ivarName);
+    if (ivar) {
+        object_setIvar(obj, ivar, value);
+    } else {
+        @try { [obj setValue:value forKey:fallbackKey]; } @catch (NSException *ex) {}
+    }
 }
 
 static NSString *LCSGCurrentAppSortTypeRaw(void) {
@@ -1860,7 +1897,7 @@ static void LCSGApplySortToGridController(id gridVC) {
     if ([lower containsString:@"custom"] || [lower isEqualToString:@"5"]) {
         NSArray *customOrder = LCSGArray(LCSGReadHostDefaultForKey(@"LCCustomSortOrder"));
         if (customOrder.count == 0) return;
-        NSArray *current = LCSGArray(LCSGSafeValueForKey(gridVC, @"filtered"));
+        NSArray *current = LCSGArray(LCSGGetIvarObject(gridVC, "_filtered", @"filtered"));
         if (current.count <= 1) return;
         NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
         for (NSUInteger i = 0; i < customOrder.count; i++) {
@@ -1875,8 +1912,8 @@ static void LCSGApplySortToGridController(id gridVC) {
             return [ra compare:rb];
         }];
         @try {
-            [gridVC setValue:sorted forKey:@"filtered"];
-            UICollectionView *cv = LCSGSafeValueForKey(gridVC, @"collection");
+            LCSGSetIvarObject(gridVC, "_filtered", @"filtered", sorted);
+            UICollectionView *cv = LCSGGetIvarObject(gridVC, "_collection", @"collection");
             if ([cv isKindOfClass:[UICollectionView class]]) [cv reloadData];
         } @catch (NSException *ex) {}
         return;
@@ -1887,7 +1924,7 @@ static void LCSGApplySortToGridController(id gridVC) {
         return;
     }
 
-    NSArray *current = LCSGArray(LCSGSafeValueForKey(gridVC, @"filtered"));
+    NSArray *current = LCSGArray(LCSGGetIvarObject(gridVC, "_filtered", @"filtered"));
     if (current.count <= 1) return;
 
     NSArray *sorted = nil;
@@ -1919,8 +1956,8 @@ static void LCSGApplySortToGridController(id gridVC) {
 
     if (sorted) {
         @try {
-            [gridVC setValue:sorted forKey:@"filtered"];
-            UICollectionView *cv = LCSGSafeValueForKey(gridVC, @"collection");
+            LCSGSetIvarObject(gridVC, "_filtered", @"filtered", sorted);
+            UICollectionView *cv = LCSGGetIvarObject(gridVC, "_collection", @"collection");
             if ([cv isKindOfClass:[UICollectionView class]]) {
                 [cv reloadData];
             }
