@@ -1948,6 +1948,7 @@ static NSString *gLCSGLastSortSignature = nil;
 static void (*gOrigLGFilter)(id, SEL) = NULL;
 static void (*gOrigLGLayoutSubviews)(id, SEL) = NULL;
 static void (*gOrigLGScrollDidScroll)(id, SEL, id) = NULL;
+static void (*gOrigLGSyncLayout)(id, SEL) = NULL;
 
 static NSUserDefaults *LCSGAppGroupUserDefaults(void) {
     static NSUserDefaults *cached = nil;
@@ -2310,12 +2311,21 @@ static void LCSGHookedLGScrollDidScroll(id self, SEL _cmd, id scrollView) {
     }
 }
 
+static void LCSGHookedLGSyncLayout(id self, SEL _cmd) {
+    gLCSGGridController = self;
+    if (gOrigLGSyncLayout) {
+        gOrigLGSyncLayout(self, _cmd);
+    }
+    LCSGOptimizeGridLayout((UIViewController *)self);
+}
+
 static void LCSGHookedLGFilter(id self, SEL _cmd) {
     gLCSGGridController = self;
     if (gOrigLGFilter) {
         gOrigLGFilter(self, _cmd);
     }
     LCSGApplySortToGridController(self);
+    LCSGOptimizeGridLayout((UIViewController *)self);
 }
 
 static void LCSGTryInstallGridSortHook(void) {
@@ -2342,6 +2352,13 @@ static void LCSGTryInstallGridSortHook(void) {
         method_setImplementation(mScroll, (IMP)LCSGHookedLGScrollDidScroll);
     }
 
+    SEL syncSel = NSSelectorFromString(@"lgSyncLayout");
+    Method mSync = class_getInstanceMethod(cls, syncSel);
+    if (mSync) {
+        gOrigLGSyncLayout = (void (*)(id, SEL))method_getImplementation(mSync);
+        method_setImplementation(mSync, (IMP)LCSGHookedLGSyncLayout);
+    }
+
     gLCSGGridHookInstalled = YES;
     LCSGLog(@"Installed LGGridController sort sync + edge-to-edge layout hooks!");
 }
@@ -2349,6 +2366,10 @@ static void LCSGTryInstallGridSortHook(void) {
 static void LCSGCheckSortChangeAndRefreshGrid(void) {
     LCSGTryInstallGridSortHook();
     if (!gLCSGGridHookInstalled || !gLCSGGridController) return;
+    UIView *tLbl = LCSGGetIvarObject(gLCSGGridController, "_titleLabel", @"titleLabel");
+    if ([tLbl isKindOfClass:[UIView class]] && !tLbl.hidden) {
+        LCSGOptimizeGridLayout(gLCSGGridController);
+    }
 
     NSString *raw = LCSGCurrentAppSortTypeRaw();
     NSArray *custom = LCSGArray(LCSGReadHostDefaultForKey(@"LCCustomSortOrder"));
