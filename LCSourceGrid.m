@@ -1585,7 +1585,9 @@ static void LCSGLog(NSString *fmt, ...) {
     }]];
 
     [sheet addAction:[UIAlertAction actionWithTitle:@"查看源发现诊断信息" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *diag = [[LCSGSourceManager shared].diagnosticNotes componentsJoinedByString:@"\n"];
+        NSMutableArray *diagLines = [NSMutableArray arrayWithArray:[LCSGSourceManager shared].diagnosticNotes ?: @[]];
+        [diagLines insertObject:[NSString stringWithFormat:@"[App网格排序联动] Hook=%@ | 当前LCAppSortType=%@", gLCSGGridHookInstalled ? @"已启用" : @"未检测到LCGridLayout", gLCSGLastDetectedSortRaw] atIndex:0];
+        NSString *diag = [diagLines componentsJoinedByString:@"\n"];
         if (diag.length == 0) diag = @"未发现匹配的 UserDefaults 键或本地 JSON 文件。";
         UIAlertController *dAlert = [UIAlertController alertControllerWithTitle:@"诊断信息" message:diag preferredStyle:UIAlertControllerStyleAlert];
         [dAlert addAction:[UIAlertAction actionWithTitle:@"复制" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
@@ -1742,6 +1744,241 @@ static void LCSGLog(NSString *fmt, ...) {
 
 @end
 
+
+#pragma mark - LCGridLayout Sort Sync Patch (Syncs App Grid with LC Top-Right Sort Menu)
+
+static __weak UIViewController *gLCSGGridController = nil;
+static BOOL gLCSGGridHookInstalled = NO;
+static NSString *gLCSGLastSortSignature = nil;
+static NSString *gLCSGLastDetectedSortRaw = @"(未检测到)";
+static void (*gOrigLGFilter)(id, SEL) = NULL;
+
+static id LCSGReadHostDefaultForKey(NSString *key) {
+    id val = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    if (val) return val;
+    Class sharedUtils = NSClassFromString(@"LCSharedUtils");
+    if (sharedUtils) {
+        SEL udSel = NSSelectorFromString(@"appGroupUserDefault");
+        if ([sharedUtils respondsToSelector:udSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            id groupUD = [sharedUtils performSelector:udSel];
+#pragma clang diagnostic pop
+            if ([groupUD isKindOfClass:[NSUserDefaults class]]) {
+                val = [(NSUserDefaults *)groupUD objectForKey:key];
+            }
+        }
+    }
+    return val;
+}
+
+static NSString *LCSGCurrentAppSortTypeRaw(void) {
+    id raw = LCSGReadHostDefaultForKey(@"LCAppSortType");
+    if ([raw isKindOfClass:[NSString class]]) return (NSString *)raw;
+    if ([raw isKindOfClass:[NSNumber class]]) return [(NSNumber *)raw stringValue];
+    return @"";
+}
+
+static id LCSGSafeValueForKey(id obj, NSString *key) {
+    if (!obj || !key) return nil;
+    @try {
+        return [obj valueForKey:key];
+    } @catch (NSException *ex) {
+        return nil;
+    }
+}
+
+static NSString *LCSGEntryDisplayName(id entry) {
+    NSString *name = LCSGString(LCSGSafeValueForKey(entry, @"name"));
+    if (name.length == 0) name = LCSGString(LCSGSafeValueForKey(entry, @"originalName"));
+    if (name.length == 0) name = LCSGString(LCSGSafeValueForKey(entry, @"folder"));
+    return name ?: @"";
+}
+
+static NSDate *LCSGEntryInstallDate(id entry) {
+    NSURL *url = LCSGSafeValueForKey(entry, @"url");
+    if (![url isKindOfClass:[NSURL class]]) return [NSDate distantPast];
+
+    // Check LCAppInfo.plist first if it has an install date
+    NSURL *plistURL = [url URLByAppendingPathComponent:@"LCAppInfo.plist"];
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:plistURL];
+    if (plist) {
+        for (NSString *k in @[@"installDate", @"installedDate", @"LCInstallDate", @"dateInstalled"]) {
+            id v = plist[k];
+            if ([v isKindOfClass:[NSDate class]]) return (NSDate *)v;
+            if ([v isKindOfClass:[NSNumber class]]) return [NSDate dateWithTimeIntervalSince1970:[(NSNumber *)v doubleValue]];
+        }
+    }
+
+    NSDate *creation = nil;
+    [url getResourceValue:&creation forKey:NSURLCreationDateKey error:nil];
+    if (creation) return creation;
+
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
+    return attrs[NSFileCreationDate] ?: attrs[NSFileModificationDate] ?: [NSDate distantPast];
+}
+
+static NSDate *LCSGEntryLastOpenedDate(id entry) {
+    NSURL *url = LCSGSafeValueForKey(entry, @"url");
+    if ([url isKindOfClass:[NSURL class]]) {
+        NSURL *plistURL = [url URLByAppendingPathComponent:@"LCAppInfo.plist"];
+        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:plistURL];
+        if (plist) {
+            for (NSString *k in plist) {
+                NSString *lk = k.lowercaseString;
+                if ([lk containsString:@"launch"] || [lk containsString:@"open"] || [lk containsString:@"lastused"]) {
+                    id v = plist[k];
+                    if ([v isKindOfClass:[NSDate class]]) return (NSDate *)v;
+                    if ([v isKindOfClass:[NSNumber class]] && [(NSNumber *)v doubleValue] > 1000000) {
+                        return [NSDate dateWithTimeIntervalSince1970:[(NSNumber *)v doubleValue]];
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: check data container modification date
+    NSString *container = LCSGString(LCSGSafeValueForKey(entry, @"container"));
+    if (container.length > 0) {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *cPath = [[docs stringByAppendingPathComponent:@"Data/Application"] stringByAppendingPathComponent:container];
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:cPath error:nil];
+        if (attrs[NSFileModificationDate]) return attrs[NSFileModificationDate];
+    }
+
+    return LCSGEntryInstallDate(entry);
+}
+
+static void LCSGApplySortToGridController(id gridVC) {
+    if (!gridVC) return;
+
+    NSString *raw = LCSGCurrentAppSortTypeRaw();
+    gLCSGLastDetectedSortRaw = raw.length > 0 ? raw : @"(default/empty)";
+    NSString *lower = raw.lowercaseString;
+
+    // Respect LCGridLayout's own drag-and-drop order when user selects "custom"
+    if ([lower containsString:@"custom"] || [lower isEqualToString:@"5"]) {
+        NSArray *customOrder = LCSGArray(LCSGReadHostDefaultForKey(@"LCCustomSortOrder"));
+        if (customOrder.count == 0) return;
+        NSArray *current = LCSGArray(LCSGSafeValueForKey(gridVC, @"filtered"));
+        if (current.count <= 1) return;
+        NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < customOrder.count; i++) {
+            NSString *k = LCSGString(customOrder[i]);
+            if (k) rank[k] = @(i);
+        }
+        NSArray *sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            NSString *fa = LCSGString(LCSGSafeValueForKey(a, @"folder")) ?: @"";
+            NSString *fb = LCSGString(LCSGSafeValueForKey(b, @"folder")) ?: @"";
+            NSNumber *ra = rank[fa] ?: rank[LCSGString(LCSGSafeValueForKey(a, @"bundleId")) ?: @""] ?: @(NSIntegerMax);
+            NSNumber *rb = rank[fb] ?: rank[LCSGString(LCSGSafeValueForKey(b, @"bundleId")) ?: @""] ?: @(NSIntegerMax);
+            return [ra compare:rb];
+        }];
+        @try {
+            [gridVC setValue:sorted forKey:@"filtered"];
+            UICollectionView *cv = LCSGSafeValueForKey(gridVC, @"collection");
+            if ([cv isKindOfClass:[UICollectionView class]]) [cv reloadData];
+        } @catch (NSException *ex) {}
+        return;
+    }
+
+    // If default/empty, leave LCGridLayout's default order alone unless explicitly sorted
+    if (lower.length == 0 || [lower isEqualToString:@"default"] || [lower isEqualToString:@"0"] || [lower isEqualToString:@"none"]) {
+        return;
+    }
+
+    NSArray *current = LCSGArray(LCSGSafeValueForKey(gridVC, @"filtered"));
+    if (current.count <= 1) return;
+
+    NSArray *sorted = nil;
+    if ([lower containsString:@"desc"] || [lower isEqualToString:@"2"]) {
+        // 名称降序
+        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            return [LCSGEntryDisplayName(b) localizedStandardCompare:LCSGEntryDisplayName(a)];
+        }];
+    } else if ([lower containsString:@"asc"] || [lower containsString:@"name"] || [lower containsString:@"alpha"] || [lower isEqualToString:@"1"]) {
+        // 名称升序
+        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
+        }];
+    } else if ([lower containsString:@"open"] || [lower containsString:@"launch"] || [lower containsString:@"recent"] || [lower containsString:@"last"] || [lower isEqualToString:@"3"]) {
+        // 上次打开 (最新在前)
+        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            NSComparisonResult r = [LCSGEntryLastOpenedDate(b) compare:LCSGEntryLastOpenedDate(a)];
+            if (r == NSOrderedSame) return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
+            return r;
+        }];
+    } else if ([lower containsString:@"install"] || [lower containsString:@"date"] || [lower containsString:@"time"] || [lower containsString:@"creat"] || [lower isEqualToString:@"4"]) {
+        // 安装时间 (最新在前)
+        sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            NSComparisonResult r = [LCSGEntryInstallDate(b) compare:LCSGEntryInstallDate(a)];
+            if (r == NSOrderedSame) return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
+            return r;
+        }];
+    }
+
+    if (sorted) {
+        @try {
+            [gridVC setValue:sorted forKey:@"filtered"];
+            UICollectionView *cv = LCSGSafeValueForKey(gridVC, @"collection");
+            if ([cv isKindOfClass:[UICollectionView class]]) {
+                [cv reloadData];
+            }
+        } @catch (NSException *ex) {
+            LCSGLog(@"Sort sync exception: %@", ex);
+        }
+    }
+}
+
+static void LCSGHookedLGFilter(id self, SEL _cmd) {
+    gLCSGGridController = self;
+    if (gOrigLGFilter) {
+        gOrigLGFilter(self, _cmd);
+    }
+    LCSGApplySortToGridController(self);
+}
+
+static void LCSGTryInstallGridSortHook(void) {
+    if (gLCSGGridHookInstalled) return;
+    Class cls = NSClassFromString(@"LGGridController");
+    if (!cls) return;
+
+    SEL filterSel = NSSelectorFromString(@"filter");
+    Method m = class_getInstanceMethod(cls, filterSel);
+    if (!m) return;
+
+    gOrigLGFilter = (void (*)(id, SEL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)LCSGHookedLGFilter);
+    gLCSGGridHookInstalled = YES;
+    LCSGLog(@"Installed LGGridController sort sync hook!");
+}
+
+static void LCSGCheckSortChangeAndRefreshGrid(void) {
+    LCSGTryInstallGridSortHook();
+    if (!gLCSGGridHookInstalled || !gLCSGGridController) return;
+
+    NSString *raw = LCSGCurrentAppSortTypeRaw();
+    NSArray *custom = LCSGArray(LCSGReadHostDefaultForKey(@"LCCustomSortOrder"));
+    NSString *sig = [NSString stringWithFormat:@"%@|%lu|%@", raw, (unsigned long)custom.count, custom.firstObject ?: @""];
+
+    if (!gLCSGLastSortSignature) {
+        gLCSGLastSortSignature = sig;
+        return;
+    }
+
+    if (![gLCSGLastSortSignature isEqualToString:sig]) {
+        gLCSGLastSortSignature = sig;
+        LCSGLog(@"Detected LCAppSortType change -> %@, refreshing App Grid", sig);
+        SEL filterSel = NSSelectorFromString(@"filter");
+        if ([gLCSGGridController respondsToSelector:filterSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            [gLCSGGridController performSelector:filterSel];
+#pragma clang diagnostic pop
+        }
+    }
+}
+
 #pragma mark - Host Tab Observer & Floating Switcher
 
 @interface LCSGHostCoordinator : NSObject
@@ -1890,6 +2127,7 @@ static void LCSGLog(NSString *fmt, ...) {
 }
 
 - (void)tick {
+    LCSGCheckSortChangeAndRefreshGrid();
     UIWindow *window = [self activeKeyWindow];
     if (!window) return;
 
