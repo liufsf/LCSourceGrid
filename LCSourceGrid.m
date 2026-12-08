@@ -1254,33 +1254,22 @@ static void LCSGLog(NSString *fmt, ...) {
 #pragma mark - Main Overlay Controller
 
 static UIButton *LCSGMakeGlassCircleButton(NSString *symbolName, CGFloat size) {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *bcfg = [UIButtonConfiguration plainButtonConfiguration];
+    UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:(size >= 42.0 ? 17.0 : 15.0) weight:UIImageSymbolWeightSemibold];
+    bcfg.image = [UIImage systemImageNamed:symbolName withConfiguration:symCfg];
+    bcfg.baseForegroundColor = [UIColor labelColor];
+    bcfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    bcfg.contentInsets = NSDirectionalEdgeInsetsZero;
+    bcfg.background.visualEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+    bcfg.background.strokeColor = [[UIColor separatorColor] colorWithAlphaComponent:0.28];
+    bcfg.background.strokeWidth = 0.5;
+
+    UIButton *btn = [UIButton buttonWithConfiguration:bcfg primaryAction:nil];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    btn.tintColor = [UIColor labelColor];
-    btn.layer.cornerRadius = size / 2.0;
-    btn.layer.borderWidth = 0.5;
-    btn.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.28].CGColor;
     btn.layer.shadowColor = [UIColor blackColor].CGColor;
     btn.layer.shadowOpacity = 0.08;
     btn.layer.shadowRadius = 6.0;
     btn.layer.shadowOffset = CGSizeMake(0, 2);
-
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
-    blur.userInteractionEnabled = NO;
-    blur.layer.cornerRadius = size / 2.0;
-    blur.layer.masksToBounds = YES;
-    blur.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn insertSubview:blur atIndex:0];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [blur.topAnchor constraintEqualToAnchor:btn.topAnchor],
-        [blur.bottomAnchor constraintEqualToAnchor:btn.bottomAnchor],
-        [blur.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor],
-        [blur.trailingAnchor constraintEqualToAnchor:btn.trailingAnchor]
-    ]];
-
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
-    [btn setImage:[UIImage systemImageNamed:symbolName withConfiguration:cfg] forState:UIControlStateNormal];
     return btn;
 }
 
@@ -1631,7 +1620,12 @@ static UIButton *LCSGMakeGlassCircleButton(NSString *symbolName, CGFloat size) {
                                          options:UIMenuOptionsDisplayInline
                                         children:@[addAction, refreshAction, nativeSwitch, diagAction]];
 
-    _menuButton.menu = [UIMenu menuWithTitle:@"" children:@[browseSection, sortSubmenu, toolsSection]];
+    NSMutableArray<UIMenuElement *> *menuSections = [NSMutableArray arrayWithObject:browseSection];
+    if (![self isShowingSourceList]) {
+        [menuSections addObject:sortSubmenu];
+    }
+    [menuSections addObject:toolsSection];
+    _menuButton.menu = [UIMenu menuWithTitle:@"" children:menuSections];
 }
 
 - (void)updateChromeState {
@@ -1657,7 +1651,9 @@ static UIButton *LCSGMakeGlassCircleButton(NSString *symbolName, CGFloat size) {
     NSString *layoutIcon = @"square.grid.2x2";
     if (self.layoutMode == LCSGLayoutModeGrid4) layoutIcon = @"square.grid.3x3";
     else if (self.layoutMode == LCSGLayoutModeCards) layoutIcon = @"rectangle.grid.1x2";
-    [_layoutButton setImage:[UIImage systemImageNamed:layoutIcon withConfiguration:cfg] forState:UIControlStateNormal];
+    UIButtonConfiguration *lcfg = _layoutButton.configuration;
+    lcfg.image = [UIImage systemImageNamed:layoutIcon withConfiguration:cfg];
+    _layoutButton.configuration = lcfg;
 
     if (showBack) {
         [_backButton setTitle:[NSString stringWithFormat:@" %@ (%lu)", self.activeRepo.name, (unsigned long)self.displayedApps.count] forState:UIControlStateNormal];
