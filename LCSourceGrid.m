@@ -24,6 +24,8 @@ static NSString *const kLCSGLayoutModeKey    = @"LCSourceGrid.layoutMode";   // 
 static NSString *const kLCSGSortModeKey      = @"LCSourceGrid.sortMode";     // 0 = Default, 1 = Date Desc, 2 = Name A-Z
 static NSString *const kLCSGCustomSourcesKey = @"LCSourceGrid.customSources";
 static NSString *const kLCSGLogFileName      = @"LCSourceGrid.log";
+static BOOL gLCSGGridHookInstalled = NO;
+static NSString *gLCSGLastDetectedSortRaw = @"(未检测到)";
 
 typedef NS_ENUM(NSInteger, LCSGNavMode) {
     LCSGNavModeFlat = 0,      // 方案 A：顶部胶囊切换源，直接看全部 IPA
@@ -1748,9 +1750,7 @@ static void LCSGLog(NSString *fmt, ...) {
 #pragma mark - LCGridLayout Sort Sync Patch (Syncs App Grid with LC Top-Right Sort Menu)
 
 static __weak UIViewController *gLCSGGridController = nil;
-static BOOL gLCSGGridHookInstalled = NO;
 static NSString *gLCSGLastSortSignature = nil;
-static NSString *gLCSGLastDetectedSortRaw = @"(未检测到)";
 static void (*gOrigLGFilter)(id, SEL) = NULL;
 
 static id LCSGReadHostDefaultForKey(NSString *key) {
