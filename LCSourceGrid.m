@@ -1928,12 +1928,12 @@ static void LCSGApplySortToGridController(id gridVC) {
     if (current.count <= 1) return;
 
     NSArray *sorted = nil;
-    if ([lower containsString:@"desc"] || [lower isEqualToString:@"2"]) {
-        // 名称降序
+    if ([lower containsString:@"reverse"] || [lower containsString:@"desc"] || [lower isEqualToString:@"2"]) {
+        // 名称降序 (LiveContainer 3.8.8 uses "reverse_alphabetical")
         sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
             return [LCSGEntryDisplayName(b) localizedStandardCompare:LCSGEntryDisplayName(a)];
         }];
-    } else if ([lower containsString:@"asc"] || [lower containsString:@"name"] || [lower containsString:@"alpha"] || [lower isEqualToString:@"1"]) {
+    } else if ([lower containsString:@"alpha"] || [lower containsString:@"asc"] || [lower containsString:@"name"] || [lower isEqualToString:@"1"]) {
         // 名称升序
         sorted = [current sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
             return [LCSGEntryDisplayName(a) localizedStandardCompare:LCSGEntryDisplayName(b)];
