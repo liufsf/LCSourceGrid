@@ -1792,6 +1792,22 @@ static id LCSGReadHostDefaultForKey(NSString *key) {
     return [[NSUserDefaults standardUserDefaults] objectForKey:key];
 }
 
+static NSString *LCSGCurrentAppSortTypeRaw(void) {
+    id raw = LCSGReadHostDefaultForKey(@"LCAppSortType");
+    if ([raw isKindOfClass:[NSString class]]) return (NSString *)raw;
+    if ([raw isKindOfClass:[NSNumber class]]) return [(NSNumber *)raw stringValue];
+    return @"";
+}
+
+static id LCSGSafeValueForKey(id obj, NSString *key) {
+    if (!obj || !key) return nil;
+    @try {
+        return [obj valueForKey:key];
+    } @catch (NSException *ex) {
+        return nil;
+    }
+}
+
 static id LCSGGetIvarObject(id obj, const char *ivarName, NSString *fallbackKey) {
     if (!obj) return nil;
     Ivar ivar = class_getInstanceVariable([obj class], ivarName);
@@ -1806,22 +1822,6 @@ static void LCSGSetIvarObject(id obj, const char *ivarName, NSString *fallbackKe
         object_setIvar(obj, ivar, value);
     } else {
         @try { [obj setValue:value forKey:fallbackKey]; } @catch (NSException *ex) {}
-    }
-}
-
-static NSString *LCSGCurrentAppSortTypeRaw(void) {
-    id raw = LCSGReadHostDefaultForKey(@"LCAppSortType");
-    if ([raw isKindOfClass:[NSString class]]) return (NSString *)raw;
-    if ([raw isKindOfClass:[NSNumber class]]) return [(NSNumber *)raw stringValue];
-    return @"";
-}
-
-static id LCSGSafeValueForKey(id obj, NSString *key) {
-    if (!obj || !key) return nil;
-    @try {
-        return [obj valueForKey:key];
-    } @catch (NSException *ex) {
-        return nil;
     }
 }
 
